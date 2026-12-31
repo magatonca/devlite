@@ -78,7 +78,7 @@ class UpdatesPageTests(unittest.TestCase):
             self.assertIn('Aplicativos DevLite', labels())
             self.assertIn('DevLite Downloader', labels())
             app_button = [w for w in widgets(window) if isinstance(w, Gtk.Button)
-                          and w.get_label() == 'Instalar'][-1]
+                          and w.get_label() == 'Instalar'][1]
             with patch.object(updater, 'consult_app', return_value=updater.Status(
                     None, '1.0.0', 'Disponível', 'Instalar')):
                 click('Consultar aplicativo')
@@ -95,5 +95,23 @@ class UpdatesPageTests(unittest.TestCase):
                     click('Instalar')
                 self.assertEqual(admin.call_args.args[0], ['app', 'devlite-downloader', 'v1.0.0', 'a'*64])
                 self.assertTrue(any('Versão instalada: 1.0.0' in text for text in labels()))
+            self.assertIn('DevLite Player', labels())
+            player = [w for w in widgets(window) if isinstance(w, Gtk.Button)
+                      and w.get_label() == 'Consultar aplicativo'][-1].get_parent()
+            buttons = {w.get_label(): w for w in player.get_children()}
+            with (patch.object(updater, 'app_version', return_value='1.0.0'),
+                  patch.object(updater, 'fetch', side_effect=OSError('offline')),
+                  patch.object(ui.subprocess, 'Popen') as launch):
+                click('Consultar aplicativo')
+                self.assertTrue(buttons['Abrir'].get_visible())
+                click('Abrir')
+                launch.assert_called_once_with(['/usr/bin/devlite-player'])
+            with patch.object(updater, 'consult_app', return_value=updater.Status(
+                    '1.0.0', '1.1.0', 'Atualização disponível', 'Atualizar')):
+                click('Consultar aplicativo')
+                self.assertEqual(buttons['Instalar'].get_label(), 'Atualizar')
+                with patch.object(updater, 'app_version', return_value='1.1.0'):
+                    click('Instalar')
+                self.assertEqual(admin.call_args.args[0], ['app', 'devlite-player', 'v1.1.0', 'a'*64])
             page.closed = True
             window.destroy()

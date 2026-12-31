@@ -12,15 +12,22 @@ APP = u.APPS[0]
 
 
 class Applications(unittest.TestCase):
-    def query(self, current=None, stable=True, signed=True):
-        names = [u.package_name('v1.0.0', APP), 'SHA256SUMS']
+    def query(self, current=None, stable=True, signed=True, app=APP):
+        names = [u.package_name('v1.0.0', app), 'SHA256SUMS']
         if signed:
             names.append('SHA256SUMS.sig')
         data = dict(tag_name='v1.0.0', prerelease=not stable, draft=False,
                     assets=[dict(name=name) for name in names])
         with (patch.object(u, 'package_state', return_value=('installed', current) if current else ('', '')),
               patch.object(u, 'fetch', return_value=json.dumps(data))):
-            return u.consult_app(APP)
+            return u.consult_app(app)
+
+    def test_player_states(self):
+        player = u.APPS[1]
+        self.assertEqual(self.query(app=player).action, 'Instalar')
+        self.assertEqual(self.query('1.0.0', app=player).message, 'Atualizado')
+        self.assertEqual(self.query('0.9.9', app=player).action, 'Atualizar')
+        self.assertIsNone(self.query(signed=False, app=player).action)
 
     def test_01_absent(self):
         self.assertEqual(self.query().action, 'Instalar')

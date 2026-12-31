@@ -1,5 +1,10 @@
 # Alterações da DevLite OS
 
+## 1.0.4
+
+- DevLite Player na central de aplicativos, junto ao Downloader.
+- Versão instalada e botão Abrir disponíveis mesmo sem conexão.
+
 ## 1.0.3
 
 - Seção Aplicativos DevLite com instalação, atualização e recuperação do DevLite Downloader pelo DevControl.

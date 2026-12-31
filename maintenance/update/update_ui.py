@@ -200,7 +200,13 @@ def add_app(page, dashboard, Gtk, GLib, app, label):
     card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
     card.get_style_context().add_class('card')
     page.pack_start(card, False, False, 0)
-    label(card, app.name, True)
+    header = Gtk.Box(spacing=8)
+    card.pack_start(header, False, False, 0)
+    icon = app.package if Gtk.IconTheme.get_default().has_icon(app.package) else app.icon
+    header.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR), False, False, 0)
+    label(header, app.name, True)
+    label(header, app.category)
+    label(card, app.description)
     versions = label(card, 'Versão instalada e disponível a consultar')
     result = label(card, 'Não consultado')
     row = Gtk.Box(spacing=6)
@@ -208,8 +214,12 @@ def add_app(page, dashboard, Gtk, GLib, app, label):
     check = Gtk.Button(label='Consultar aplicativo')
     apply = Gtk.Button(label='Instalar')
     restore = Gtk.Button(label='Restaurar aplicativo')
-    for button in (check, apply, restore):
+    launch = Gtk.Button(label='Abrir')
+    for button in (check, apply, launch, restore):
         row.pack_start(button, False, False, 0)
+    for button in (launch, apply):
+        button.set_no_show_all(True)
+        button.hide()
     apply.set_sensitive(False)
     restore.set_sensitive(False)
     status = None
@@ -220,14 +230,23 @@ def add_app(page, dashboard, Gtk, GLib, app, label):
                 result.set_text(f'{message} ({fraction:.0%})')
         GLib.idle_add(render)
 
+    def open_app(_button):
+        try:
+            subprocess.Popen(['/usr/bin/' + app.package])
+        except OSError as error:
+            result.set_text(f'Não foi possível abrir {app.name}. {error}')
+
     def start(button):
         nonlocal status
         previous = status
         status = None
         row.set_sensitive(False)
-        result.set_text('Consultando…' if button == check else 'Preparando operação…')
+        result.set_text('Consultando…' if button in (None, check) else 'Preparando operação…')
 
         def task():
+            if button is None:
+                current = updater.app_version(app)
+                return updater.Status(current, None, 'Instalado' if current else 'Não instalado')
             if button == check:
                 return updater.consult_app(app)
             arguments = ['app', app.package]
@@ -247,7 +266,7 @@ def add_app(page, dashboard, Gtk, GLib, app, label):
             progress(0, 'Aguardando autorização administrativa…')
             run_admin(arguments, progress)
             current = updater.app_version(app)
-            return updater.Status(current, previous.available, 'Operação concluída. Consulte novamente.')
+            return updater.Status(current, previous.available, 'Operação concluída com sucesso. Consulte novamente.')
 
         def complete(future):
             nonlocal status
@@ -255,13 +274,16 @@ def add_app(page, dashboard, Gtk, GLib, app, label):
                 return
             try:
                 status = future.result()
+                available = 'Não consultada' if button is None else status.available or 'Indisponível'
                 versions.set_text(f'Versão instalada: {status.installed or "Não instalado"}'
-                                  f'     Versão disponível: {status.available or "Indisponível"}')
+                                  f'     Versão disponível: {available}')
                 result.set_text(status.message)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 versions.set_text('Consulte novamente para confirmar as versões.')
                 result.set_text(f'Operação interrompida. {error}')
-            apply.set_label('Atualizar' if status and status.installed else 'Instalar')
+            launch.set_visible(bool(status and status.installed))
+            apply.set_visible(bool(status and (status.action or not status.installed)))
+            apply.set_label(status.action if status and status.action else 'Instalar')
             apply.set_sensitive(bool(status and status.action))
             restore.set_sensitive(bool(status and status.installed))
             row.set_sensitive(True)
@@ -281,3 +303,5 @@ def add_app(page, dashboard, Gtk, GLib, app, label):
     check.connect('clicked', start)
     apply.connect('clicked', start)
     restore.connect('clicked', confirm)
+    launch.connect('clicked', open_app)
+    start(None)
