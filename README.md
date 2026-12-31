@@ -2,6 +2,14 @@
 
 Distribuição experimental sobre Xubuntu 24.04 LTS Minimal AMD64, com XFCE em português brasileiro. Duas ISOs históricas idênticas bit a bit; preparação consolidada com **259 testes aprovados**. Boot e instalação reais permanecem pendentes. Node.js LTS/TypeScript e identidade visual estão preparados, ainda não aplicados; VS Code será opcional na distribuição pública.
 
+## DevLite Updater 1.0.3
+
+Na [versão 1.0.3](https://github.com/magatonca/devlite/releases/tag/v1.0.3), o DevControl gerencia também os aplicativos próprios. Em uma instalação 1.0.2, abra **Atualizações**, clique em **Consultar**, depois em **Baixar e verificar** e **Instalar**. Reabra o DevControl após a atualização.
+
+Em **Aplicativos DevLite**, clique em **Consultar aplicativo** para verificar o [DevLite Downloader](https://github.com/magatonca/devlite-downloader). A interface oferece **Instalar** quando o pacote está ausente e **Atualizar** quando há uma versão estável superior.
+
+Consulte o [guia de integração e os resultados dos testes](docs/v7/atualizacao-1.0.3.md) para informações sobre assinatura, recuperação e as 22 falhas preexistentes da suíte geral.
+
 ## Navegação
 
 - [Conclusão acelerada e próxima autorização](docs/conclusao-acelerada.md)

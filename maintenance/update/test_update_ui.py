@@ -55,7 +55,7 @@ class UpdatesPageTests(unittest.TestCase):
             flush()
             self.assertLessEqual(window.get_size().width, 1366)
             self.assertLessEqual(window.get_size().height, 768)
-            buttons = {w.get_label(): w for w in widgets(window) if isinstance(w, Gtk.Button)}
+            buttons = {w.get_label(): w for w in reversed(list(widgets(window))) if isinstance(w, Gtk.Button)}
 
             def click(label):
                 self.assertTrue(buttons[label].get_sensitive())
@@ -75,5 +75,25 @@ class UpdatesPageTests(unittest.TestCase):
             self.assertEqual(admin.call_args.args[0], ['install', 'v1.0.2', 'a' * 64])
             click('Consultar')
             self.assertIn('O DevControl já está atualizado.', labels())
+            self.assertIn('Aplicativos DevLite', labels())
+            self.assertIn('DevLite Downloader', labels())
+            app_button = [w for w in widgets(window) if isinstance(w, Gtk.Button)
+                          and w.get_label() == 'Instalar'][-1]
+            with patch.object(updater, 'consult_app', return_value=updater.Status(
+                    None, '1.0.0', 'Disponível', 'Instalar')):
+                click('Consultar aplicativo')
+                self.assertTrue(app_button.get_sensitive())
+                self.assertIn('Disponível', labels())
+                buttons['Instalar'] = app_button
+                admin.side_effect = ValueError('Autorização cancelada')
+                click('Instalar')
+                self.assertTrue(any('Autorização cancelada' in text for text in labels()))
+                self.assertFalse(app_button.get_sensitive())
+                admin.side_effect = None
+                click('Consultar aplicativo')
+                with patch.object(updater, 'app_version', return_value='1.0.0'):
+                    click('Instalar')
+                self.assertEqual(admin.call_args.args[0], ['app', 'devlite-downloader', 'v1.0.0', 'a'*64])
+                self.assertTrue(any('Versão instalada: 1.0.0' in text for text in labels()))
             page.closed = True
             window.destroy()

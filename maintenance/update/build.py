@@ -56,7 +56,7 @@ def build(output, public_key=None):
             shutil.copyfile(public_key, target)
             target.chmod(0o644)
         write(f'{app}/app.py', rendered)
-        for filename_in in ('updater.py', 'update_ui.py'):
+        for filename_in in ('updater.py', 'update_ui.py', 'apps.py'):
             write(f'{app}/{filename_in}', Path(__file__).with_name(filename_in).read_text(),
                   0o755 if filename_in == 'updater.py' else 0o644)
         policy = 'org.devlite.update.policy'

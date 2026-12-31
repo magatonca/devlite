@@ -1,5 +1,9 @@
 # Alterações da DevLite OS
 
+## 1.0.3
+
+- Seção Aplicativos DevLite com instalação, atualização e recuperação do DevLite Downloader pelo DevControl.
+
 ## 1.0.2
 
 - Aba Atualizações com versões em destaque, data da consulta, notas da release e histórico em seções próprias.

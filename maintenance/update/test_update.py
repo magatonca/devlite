@@ -89,7 +89,7 @@ class UpdateTests(unittest.TestCase):
                 updater.privileged('restore')
                 self.assertEqual(verify.call_args_list[0].args, ('v1.0.1', dpkg_package.parent))
                 install.assert_called_once_with(dpkg_package, '1.0.1', Path('/previous.deb'), '1.0.3',
-                                                downgrade=True, progress=None)
+                                                downgrade=True, progress=None, app=updater.CONTROL)
                 self.assertIn('recuperação v1.0.1 · concluída', updater.history())
 
     def test_dependency_plan_rejects_changes_before_calling_dpkg(self):

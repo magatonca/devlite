@@ -14,27 +14,30 @@ import tempfile
 import urllib.parse
 import urllib.request
 
-PROJECT = 'magatonca/devlite'
-API = f'https://api.github.com/repos/{PROJECT}/releases/latest'
-RELEASE = f'https://github.com/{PROJECT}/releases/download'
+if __package__:
+    from .apps import APPS, CONTROL, Status
+else:
+    # The Polkit helper runs with python -I, without the script directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from apps import APPS, CONTROL, Status
+
+RELEASE = f'https://github.com/{CONTROL.repository}/releases/download'
 KEYRING = Path('/usr/share/keyrings/devlite-update.gpg')
 ADMIN_KEYRING = Path('/etc/devlite-update.gpg')
 STATE = Path('/var/lib/devlite-update')
 HELPER = '/usr/lib/devlite-update/updater.py'
-PACKAGE = 'devlite-update'
-ARCH = 'amd64'
 MAX_PACKAGE = 32 * 1024**2
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C.UTF-8', 'DEBIAN_FRONTEND': 'noninteractive'}
 
 
 def version(tag):
-    if not re.fullmatch(r'v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}', tag):
+    if not isinstance(tag, str) or not re.fullmatch(r'v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}', tag):
         raise ValueError('Versão inválida.')
     return tag[1:]
 
 
-def package_name(tag):
-    return f'{PACKAGE}_{version(tag)}_{ARCH}.deb'
+def package_name(tag, app=CONTROL):
+    return f'{app.package}_{version(tag)}_{app.architecture}.deb'
 
 
 class ReleaseRedirect(urllib.request.HTTPRedirectHandler):
@@ -65,9 +68,12 @@ def fetch(url, limit, progress=None):
     return data
 
 
-def package_state():
+def package_state(app=CONTROL):
     result = subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${db:Status-Status} ${Version}',
-                             PACKAGE], env=ENV, capture_output=True, text=True, timeout=10)
+                             app.package], env=ENV, capture_output=True, text=True, timeout=10)
+    if result.returncode == 1 and 'no packages found matching' in result.stderr:
+        return '', ''
+    result.check_returncode()
     status, _, current = result.stdout.partition(' ')
     return status, current.strip()
 
@@ -77,41 +83,83 @@ def installed():
     return current if status not in ('', 'not-installed', 'config-files') else '1.0.0'
 
 
-def latest():
-    data = json.loads(fetch(API, 256 * 1024))
+def app_version(app):
+    arch = subprocess.check_output(['/usr/bin/dpkg', '--print-architecture'],
+                                   env=ENV, text=True, timeout=10).strip()
+    if arch != app.architecture:
+        raise ValueError('Arquitetura incompatível.')
+    status, current = package_state(app)
+    if status in ('', 'not-installed', 'config-files'):
+        return None
+    if status != 'installed' or not current:
+        raise ValueError('Instalação incompleta. Verifique dpkg --audit.')
+    return current
+
+
+def release(app):
+    data = json.loads(fetch(f'https://api.github.com/repos/{app.repository}/releases/latest',
+                            256 * 1024))
+    if data['draft'] or data['prerelease']:
+        raise ValueError('Nenhuma publicação estável.')
     tag = data['tag_name']
-    available = version(tag)
+    version(tag)
     names = {asset['name'] for asset in data['assets']}
-    if (data['draft'] or data['prerelease'] or
-            not {package_name(tag), 'SHA256SUMS', 'SHA256SUMS.sig'} <= names):
+    required = {package_name(tag, app), 'SHA256SUMS', 'SHA256SUMS.sig'}
+    return tag, required <= names, data.get('body')
+
+
+def latest():
+    tag, complete, notes = release(CONTROL)
+    if not complete:
         raise ValueError('Publicação incompleta.')
-    if not newer(available, installed()):
+    if not newer(version(tag), installed()):
         return None, 'O DevControl já está atualizado.'
-    return tag, str(data.get('body') or 'Sem notas publicadas.')[:4000]
+    return tag, str(notes or 'Sem notas publicadas.')[:4000]
+
+
+def consult_app(app):
+    current = app_version(app)
+    try:
+        tag, complete, _ = release(app)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        return Status(current, None, f'Consulta indisponível. {error}')
+    target = version(tag)
+    if current and not newer(target, current):
+        message = 'Versão local superior' if newer(current, target) else 'Atualizado'
+        return Status(current, target, message)
+    if not complete:
+        return Status(current, target, 'Pacote ou assinatura ausente. Instalação bloqueada.')
+    if current:
+        return Status(current, target, 'Atualização disponível', 'Atualizar')
+    return Status(None, target, 'Disponível para instalação', 'Instalar')
 
 
 def newer(a, b):
-    return subprocess.run(['/usr/bin/dpkg', '--compare-versions', a, 'gt', b],
-                          env=ENV, timeout=10).returncode == 0
+    result = subprocess.run(['/usr/bin/dpkg', '--compare-versions', a, 'gt', b],
+                            env=ENV, timeout=10)
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    return result.returncode == 0
 
 
-def download(tag, folder, progress=None):
-    name = package_name(tag)
+def download(tag, folder, progress=None, app=CONTROL):
+    name = package_name(tag, app)
     assets = [('SHA256SUMS', 4096), ('SHA256SUMS.sig', 16384), (name, MAX_PACKAGE)]
+    base = f'https://github.com/{app.repository}/releases/download/{tag}'
     for index, (asset, size) in enumerate(assets):
         def report(fraction):
             if progress:
                 progress((index + fraction) / len(assets), f'Baixando {asset}…')
 
         report(0)
-        (folder / asset).write_bytes(fetch(f'{RELEASE}/{tag}/{asset}', size, report))
+        (folder / asset).write_bytes(fetch(f'{base}/{asset}', size, report))
         report(1)
 
 
-def verify(tag, folder, keyring=None):
+def verify(tag, folder, keyring=None, app=CONTROL):
     if keyring is None:
         keyring = ADMIN_KEYRING if os.path.lexists(ADMIN_KEYRING) else KEYRING
-    name = package_name(tag)
+    name = package_name(tag, app)
     mode = keyring.lstat()
     if not stat.S_ISREG(mode.st_mode) or mode.st_uid != 0 or mode.st_mode & 0o022:
         raise ValueError('O chaveiro precisa ser um arquivo administrativo protegido.')
@@ -119,7 +167,10 @@ def verify(tag, folder, keyring=None):
     signature = folder / 'SHA256SUMS.sig'
     package = folder / name
     for path, limit in [(sums, 4096), (signature, 16384), (package, MAX_PACKAGE)]:
-        if not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_size > limit:
+        info = path.lstat()
+        if os.geteuid() == 0 and (info.st_uid != 0 or info.st_mode & 0o022):
+            raise ValueError('Artefato administrativo desprotegido.')
+        if not stat.S_ISREG(info.st_mode) or path.stat().st_size > limit:
             raise ValueError('Arquivo de atualização inválido.')
     # An explicit, absolute keyring is the only trust source for gpgv.
     subprocess.run(['/usr/bin/gpgv', '--keyring', str(keyring), str(signature), str(sums)],
@@ -129,7 +180,7 @@ def verify(tag, folder, keyring=None):
         raise ValueError('Manifesto SHA-256 incompatível.')
     if digest(package) != match[1]:
         raise ValueError('SHA-256 divergente.')
-    for field, expected in [('Package', PACKAGE), ('Version', version(tag)), ('Architecture', ARCH)]:
+    for field, expected in [('Package', app.package), ('Version', version(tag)), ('Architecture', app.architecture)]:
         actual = subprocess.check_output(['/usr/bin/dpkg-deb', '-f', str(package), field],
                                          env=ENV, text=True, timeout=10).strip()
         if actual != expected:
@@ -144,42 +195,83 @@ def history():
             records = deque(stream, maxlen=20)
     except FileNotFoundError:
         return 'Nenhuma atualização registrada pelo DevControl.'
-    return '\n'.join(f"{item['date']} · {item['action']} {item['tag']} · {item['result']}"
+    return '\n'.join(f"{item['date']} · {item.get('package', 'DevControl')} · {item['action']} {item['tag']} · {item['result']}"
                       for item in map(json.loads, reversed(records)))
 
 
-def install_verified(package, target, previous, previous_version, *, downgrade=False, progress=None):
-    plan = subprocess.check_output(
-        ['/usr/bin/apt-get', '-s', '--no-remove', '--allow-downgrades', 'install', str(package)],
-        env=ENV, text=True, timeout=30, stderr=subprocess.STDOUT)
+def install_verified(package, target, previous, previous_version, *, downgrade=False, progress=None, app=CONTROL):
+    try:
+        plan = subprocess.check_output(
+            ['/usr/bin/apt-get', '-s', '--no-remove', '--allow-downgrades', 'install', str(package)],
+            env=ENV, text=True, timeout=30, stderr=subprocess.STDOUT)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f'Verifique dependências e conflitos. {error.output[-800:]}') from error
     for line in plan.splitlines():
         fields = line.split()
         if fields and fields[0] in ('Inst', 'Conf', 'Remv', 'Purg'):
-            if len(fields) < 2 or fields[0] not in ('Inst', 'Conf') or fields[1] not in (PACKAGE, PACKAGE + ':' + ARCH):
+            if len(fields) < 2 or fields[0] not in ('Inst', 'Conf') or fields[1] not in (app.package, app.package + ':' + app.architecture):
                 raise ValueError('Dependências do DEB exigem mudanças em outros pacotes. Atualização interrompida.')
+    if app != CONTROL and app_version(app) != previous_version:
+        raise ValueError('O estado do aplicativo mudou. Consulte novamente.')
     command = ['/usr/bin/dpkg', '--force-confold']
     try:
         if progress:
             progress('dpkg')
         options = [] if downgrade else ['--refuse-downgrade']
         subprocess.run([*command, *options, '--install', str(package)], env=ENV, check=True)
-        if package_state() != ('installed', target):
+        if package_state(app) != ('installed', target):
             raise ValueError('O dpkg não confirmou a configuração da versão solicitada.')
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        if package_state() == ('installed', previous_version):
+        if package_state(app) == ('installed', previous_version):
             raise
+        if previous_version is None:
+            status, actual = package_state(app)
+            if status in ('half-installed', 'unpacked', 'half-configured') and actual == target:
+                subprocess.run([*command, '--remove', app.package], env=ENV, check=True)
+            if app_version(app) is None:
+                raise ValueError('Instalação falhou. Aplicativo não instalado.') from error
         if previous is None:
             raise ValueError('A recuperação falhou. Verifique dpkg --audit.') from error
         try:
             subprocess.run([*command, '--install', str(previous)], env=ENV, check=True)
-            if package_state() != ('installed', previous_version):
+            if package_state(app) != ('installed', previous_version):
                 raise ValueError('O dpkg não confirmou a versão restaurada.')
         except (OSError, ValueError, subprocess.SubprocessError) as recovery:
             raise ValueError(f'Falha de instalação e de recuperação. Verifique dpkg --audit. {recovery}') from error
         raise ValueError(f'A instalação falhou. A versão {previous_version} foi restaurada.') from error
 
 
-def privileged(action, tag=None, expected=None, progress=None):
+def secure_directory(path, mode=0o700):
+    path.mkdir(mode=mode, exist_ok=True)
+    meta = path.lstat()
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
+        raise ValueError('Diretório de atualizações inseguro.')
+    return path
+
+
+def cached(cache, app, tag, expected=None, *, fetch_missing=False):
+    destination = cache / tag
+    # Only the locked helper writes here. Rename a private, verified tree atomically.
+    if fetch_missing and not destination.exists():
+        with tempfile.TemporaryDirectory(dir=cache, prefix='fetch-') as temporary:
+            source = Path(temporary)
+            download(tag, source, app=app)
+            package = verify(tag, source, app=app)
+            if expected and digest(package) != expected:
+                raise ValueError('A publicação mudou desde a verificação na interface.')
+            source.rename(destination)
+    if not destination.exists():
+        raise ValueError('Falta uma cópia verificada para recuperação.')
+    secure_directory(destination)
+    package = verify(tag, destination, app=app)
+    if expected and digest(package) != expected:
+        raise ValueError('A publicação mudou desde a verificação na interface.')
+    return package
+
+
+def privileged(action, tag=None, expected=None, progress=None, app=CONTROL):
+    if app not in (CONTROL, *APPS) or action not in ('install', 'restore'):
+        raise ValueError('Operação não cadastrada.')
     if os.geteuid() != 0:
         raise ValueError('É necessária autorização administrativa.')
     if action == 'install':
@@ -187,16 +279,19 @@ def privileged(action, tag=None, expected=None, progress=None):
         if not re.fullmatch(r'[0-9a-f]{64}', expected or ''):
             raise ValueError('SHA-256 da atualização não informado.')
     os.umask(0o022)
-    STATE.mkdir(mode=0o755, exist_ok=True)
-    cache = STATE / 'releases'
-    cache.mkdir(mode=0o700, exist_ok=True)
-    for path in (STATE, cache):
-        meta = path.lstat()
-        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
-            raise ValueError('Diretório de atualizações inseguro.')
+    secure_directory(STATE, 0o755)
+    cache = secure_directory(STATE / 'releases')
     with (cache / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        current = installed()
+        if app == CONTROL:
+            current = installed()
+        else:
+            cache = secure_directory(STATE / 'apps')
+            cache = secure_directory(cache / app.package)
+            cache = secure_directory(cache / 'releases')
+            current = app_version(app)
+            if action == 'restore' and not current:
+                raise ValueError('Aplicativo não instalado.')
         if action == 'restore':
             candidates = [p.name for p in cache.iterdir() if p.is_dir() and
                           (p / 'installed').is_file() and
@@ -204,49 +299,37 @@ def privileged(action, tag=None, expected=None, progress=None):
             if not candidates:
                 raise ValueError('Nenhuma versão anterior armazenada. Consulte o roteiro de recuperação.')
             tag = max(candidates, key=lambda candidate: tuple(map(int, version(candidate).split('.'))))
-        elif not newer(version(tag), current):
+        elif current and not newer(version(tag), current):
             raise ValueError('A atualização precisa ser mais recente que a versão instalada.')
         result = 'falhou'
         try:
             if progress:
                 progress('prepare')
+            package = cached(cache, app, tag, expected, fetch_missing=action == 'install')
             destination = cache / tag
-            if not destination.exists() and action == 'install':
-                with tempfile.TemporaryDirectory(dir=cache, prefix='fetch-') as temporary:
-                    source = Path(temporary)
-                    download(tag, source)
-                    package = verify(tag, source)
-                    if digest(package) != expected:
-                        raise ValueError('A publicação mudou desde a verificação na interface.')
-                    # Keep a verified copy for later recovery.
-                    destination.mkdir(mode=0o700)
-                    try:
-                        for asset in ('SHA256SUMS', 'SHA256SUMS.sig', package_name(tag)):
-                            (source / asset).replace(destination / asset)
-                    except OSError:
-                        for entry in destination.iterdir():
-                            entry.unlink()
-                        destination.rmdir()
-                        raise
-            package = verify(tag, destination)
-            if action == 'install' and digest(package) != expected:
-                raise ValueError('A publicação mudou desde a verificação na interface.')
-            previous_tag = 'v' + current
-            version(previous_tag)
-            previous_dir = cache / previous_tag
             previous = None
-            if (previous_dir / 'installed').is_file():
-                previous = verify(previous_tag, previous_dir)
-            elif action == 'install':
-                raise ValueError('Falta uma cópia verificada da versão instalada para recuperação.')
+            if current:
+                previous_tag = 'v' + current
+                version(previous_tag)
+                marker = cache / previous_tag / 'installed'
+                if marker.is_file():
+                    previous = cached(cache, app, previous_tag)
+                elif app != CONTROL:
+                    # Previously installed outside the updater. Require a signed recovery copy.
+                    previous = cached(cache, app, previous_tag, fetch_missing=True)
+                    marker.touch()
+                elif action == 'install':
+                    raise ValueError('Falta uma cópia verificada da versão instalada para recuperação.')
             if progress:
                 progress('verified')
             install_verified(package, version(tag), previous, current,
-                             downgrade=action == 'restore', progress=progress)
+                             downgrade=action == 'restore', progress=progress,
+                             app=app)
             (destination / 'installed').touch()
             result = 'concluída'
         finally:
-            record = {'date': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
+            record = {'package': app.package,
+                      'date': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
                       'action': 'instalação' if action == 'install' else 'recuperação',
                       'tag': tag, 'result': result}
             with (STATE / 'history.jsonl').open('a') as stream:
@@ -264,6 +347,14 @@ def main(argv):
 
     if len(argv) == 3 and argv[1] == 'verify-local' and os.geteuid() != 0:
         print(verify(argv[2], Path.cwd()))
+    elif len(argv) in (3, 5) and argv[1] == 'app':
+        app = next((item for item in APPS if item.package == argv[2]), None)
+        if app is None:
+            raise ValueError('Aplicativo não cadastrado.')
+        if len(argv) == 5:
+            privileged('install', argv[3], argv[4], progress, app)
+        else:
+            privileged('restore', progress=progress, app=app)
     elif len(argv) == 4 and argv[1] == 'install':
         privileged('install', argv[2], argv[3], progress)
     elif argv[1:] == ['restore']:

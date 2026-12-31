@@ -75,6 +75,10 @@ def add_page(dashboard, Gtk, GLib):
 
     label(page, 'Alterações da versão', True)
     changelog = label(page, 'O CHANGELOG será exibido após a consulta.')
+    label(page, 'Aplicativos DevLite', True)
+    for app in updater.APPS:
+        add_app(page, dashboard, Gtk, GLib, app, label)
+
     label(page, 'Histórico de atualizações', True)
     history = label(page, 'Consulte o histórico para ver os resultados anteriores.')
 
@@ -190,3 +194,90 @@ def add_page(dashboard, Gtk, GLib):
     for button, callback in zip(buttons.values(), callbacks):
         button.connect('clicked', callback)
     enable()
+
+
+def add_app(page, dashboard, Gtk, GLib, app, label):
+    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+    card.get_style_context().add_class('card')
+    page.pack_start(card, False, False, 0)
+    label(card, app.name, True)
+    versions = label(card, 'Versão instalada e disponível a consultar')
+    result = label(card, 'Não consultado')
+    row = Gtk.Box(spacing=6)
+    card.pack_start(row, False, False, 0)
+    check = Gtk.Button(label='Consultar aplicativo')
+    apply = Gtk.Button(label='Instalar')
+    restore = Gtk.Button(label='Restaurar aplicativo')
+    for button in (check, apply, restore):
+        row.pack_start(button, False, False, 0)
+    apply.set_sensitive(False)
+    restore.set_sensitive(False)
+    status = None
+
+    def progress(fraction, message):
+        def render():
+            if not dashboard.closed:
+                result.set_text(f'{message} ({fraction:.0%})')
+        GLib.idle_add(render)
+
+    def start(button):
+        nonlocal status
+        previous = status
+        status = None
+        row.set_sensitive(False)
+        result.set_text('Consultando…' if button == check else 'Preparando operação…')
+
+        def task():
+            if button == check:
+                return updater.consult_app(app)
+            arguments = ['app', app.package]
+            if button == apply:
+                tag = 'v' + previous.available
+                with TemporaryDirectory(prefix='devlite-app-') as folder:
+                    path = Path(folder)
+                    updater.download(tag, path, progress, app)
+                    progress(1, 'Verificando assinatura e SHA-256…')
+                    try:
+                        package = updater.verify(tag, path, app=app)
+                    except subprocess.CalledProcessError as error:
+                        if error.cmd[0] == '/usr/bin/gpgv':
+                            raise ValueError('Assinatura digital inválida.') from error
+                        raise
+                    arguments.extend([tag, updater.digest(package)])
+            progress(0, 'Aguardando autorização administrativa…')
+            run_admin(arguments, progress)
+            current = updater.app_version(app)
+            return updater.Status(current, previous.available, 'Operação concluída. Consulte novamente.')
+
+        def complete(future):
+            nonlocal status
+            if dashboard.closed:
+                return
+            try:
+                status = future.result()
+                versions.set_text(f'Versão instalada: {status.installed or "Não instalado"}'
+                                  f'     Versão disponível: {status.available or "Indisponível"}')
+                result.set_text(status.message)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                versions.set_text('Consulte novamente para confirmar as versões.')
+                result.set_text(f'Operação interrompida. {error}')
+            apply.set_label('Atualizar' if status and status.installed else 'Instalar')
+            apply.set_sensitive(bool(status and status.action))
+            restore.set_sensitive(bool(status and status.installed))
+            row.set_sensitive(True)
+
+        dashboard.pool.submit(task).add_done_callback(lambda done: GLib.idle_add(complete, done))
+
+    def confirm(button):
+        dialog = Gtk.MessageDialog(transient_for=dashboard, modal=True,
+                                   message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.OK_CANCEL,
+                                   text=f'Restaurar a versão anterior de {app.name}?')
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        confirmed = dialog.run() == Gtk.ResponseType.OK
+        dialog.destroy()
+        if confirmed:
+            start(button)
+
+    check.connect('clicked', start)
+    apply.connect('clicked', start)
+    restore.connect('clicked', confirm)
